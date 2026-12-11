@@ -5,8 +5,8 @@ cd "$(dirname "$0")"
 
 APP=build/Shuttle.app
 # macOS ties Accessibility / Screen Recording permissions to this ID + the signing certificate below.
-BUNDLE_ID="${BUNDLE_ID:-local.Servitor}"
-SIGNING_NAME="${SIGNING_NAME:-Servitor Local Signing}"
+BUNDLE_ID="${BUNDLE_ID:-local.Shuttle}"
+SIGNING_NAME="${SIGNING_NAME:-Local App Signing}"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
@@ -51,14 +51,6 @@ echo "Built $APP"
 
 if [[ "${1:-}" == "--install" ]]; then
   pkill -x Shuttle || true
-  pkill -x WinSwitch || true            # pre-rename build
-  rm -rf /Applications/WinSwitch.app    # pre-rename build
-  # old name: remove its login item, then the app
-  if [[ -x /Applications/Servitor.app/Contents/MacOS/Servitor ]]; then
-    pkill -x Servitor || true
-    /Applications/Servitor.app/Contents/MacOS/Servitor --unregister-login-item || true
-    rm -rf /Applications/Servitor.app
-  fi
   rm -rf /Applications/Shuttle.app
   cp -R "$APP" /Applications/
   open /Applications/Shuttle.app

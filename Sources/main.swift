@@ -27,7 +27,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         ThumbnailProvider.shared.startBackgroundCapture()
 
         // Launch at login is on by default: register once on first run; the menu toggle can turn it off.
-        // (Key v2: the app was renamed, so the old WinSwitch.app login item is replaced once.)
         if !UserDefaults.standard.bool(forKey: "didSetupLoginItem.Shuttle") {
             do {
                 try? SMAppService.mainApp.unregister()

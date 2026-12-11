@@ -10,7 +10,7 @@ private let log = Logger(subsystem: "local.Shuttle", category: "thumbnails")
 /// To still show a preview for those, the provider keeps a "last seen" image of every window:
 ///  - it refreshes the frontmost app's windows every few seconds and whenever apps switch,
 ///    so a window you minimize already has a recent picture;
-///  - it saves those pictures to ~/Library/Caches/local.WinSwitch, so they survive restarts.
+///  - it saves those pictures to ~/Library/Caches/Shuttle, so they survive restarts.
 @MainActor
 final class ThumbnailProvider {
     static let shared = ThumbnailProvider()
