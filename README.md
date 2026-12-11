@@ -8,6 +8,12 @@ A Windows-style window switcher for macOS. Hold ⌘ or ⌥ and press Tab to see 
 - Optional: apps with no open windows
 - Starts at login
 
+## Install
+
+Open `Shuttle.dmg` and drag **Shuttle** onto the **Applications** folder in the window that appears, then open it from Applications. If you open it from anywhere else, Shuttle offers to move itself to Applications first, because macOS keeps its permissions only for that copy.
+
+The app is signed with a local, self-signed identity, not an Apple Developer ID, so on another Mac the first launch needs right-click → **Open**.
+
 ## Build
 
 Needs the Xcode Command Line Tools (no Xcode). macOS 14 or later, Apple silicon.
@@ -15,6 +21,7 @@ Needs the Xcode Command Line Tools (no Xcode). macOS 14 or later, Apple silicon.
 ```bash
 ./build.sh            # builds build/Shuttle.app
 ./build.sh --install  # also copies it to /Applications and launches it
+./build.sh --dmg      # also makes build/Shuttle.dmg, the drag-to-Applications installer
 ```
 
 Grant **Accessibility** (for the shortcut) and **Screen & System Audio Recording** (for previews) in System Settings → Privacy & Security.

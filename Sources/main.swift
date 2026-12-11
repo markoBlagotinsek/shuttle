@@ -9,6 +9,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var retryTimer: Timer?
 
     func applicationDidFinishLaunching(_ note: Notification) {
+        guard AppMover.ensureInApplications() else { return }
+
         switcher = Switcher()
         monitor = HotkeyMonitor(switcher: switcher)
 
