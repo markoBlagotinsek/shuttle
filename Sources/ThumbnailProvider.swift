@@ -60,13 +60,30 @@ final class ThumbnailProvider {
 
     // MARK: capture
 
+    /// Whether Screen Recording is granted, checked live and without ever prompting.
+    /// `CGPreflightScreenCaptureAccess()` keeps its first answer for the whole process, so after the
+    /// user grants access we also look at other apps' window titles, which macOS only reveals then.
+    static var hasScreenAccess: Bool {
+        if CGPreflightScreenCaptureAccess() { return true }
+        let me = getpid()
+        let windows = (CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+                       as? [[String: Any]]) ?? []
+        return windows.contains { w in
+            (w[kCGWindowOwnerPID as String] as? pid_t) != me
+                && (w[kCGWindowLayer as String] as? Int) == 0
+                && !((w[kCGWindowName as String] as? String) ?? "").isEmpty
+        }
+    }
+
     /// Capture fresh images. Windows in `offscreen` (minimized/hidden) are attempted too, but a
     /// blank result is discarded so the remembered preview stays. `onImage` runs on the main actor.
     func refresh(_ ids: [CGWindowID], offscreen: Set<CGWindowID>,
                  onImage: @escaping @MainActor (CGWindowID, CGImage) -> Void) {
         let wanted = Set(ids)
         guard !wanted.isEmpty else { return }
-        // No CGPreflightScreenCaptureAccess() gate: its answer is cached for the process lifetime.
+        // Never touch ScreenCaptureKit without permission: each call would make macOS show its
+        // Screen Recording pop-up again (the background capture runs every few seconds).
+        guard Self.hasScreenAccess else { return }
         let maxPixel = Self.maxPixel
         Task {
             guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)

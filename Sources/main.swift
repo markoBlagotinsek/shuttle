@@ -74,7 +74,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if !AXIsProcessTrusted() {
             menu.addItem(item("Grant Accessibility…", #selector(openAX), on: false))
         }
-        let needsScreen = !CGPreflightScreenCaptureAccess()
+        let needsScreen = !ThumbnailProvider.hasScreenAccess
         if needsScreen {
             menu.addItem(item("Grant Screen Recording (for previews)…", #selector(openScreen), on: false))
         }
