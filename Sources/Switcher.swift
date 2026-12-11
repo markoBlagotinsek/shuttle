@@ -70,7 +70,10 @@ final class Switcher {
         guard loaded else { commitWhenLoaded = true; return }
         let target = windows.indices.contains(index) ? windows[index] : nil
         finish()
-        if let target { WindowManager.focus(target) }
+        // Focusing talks to the target app over Accessibility; a hung app must not stall the key tap.
+        if let target {
+            DispatchQueue.global(qos: .userInteractive).async { WindowManager.focus(target) }
+        }
     }
 
     func cancel() {

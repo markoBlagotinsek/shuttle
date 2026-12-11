@@ -8,8 +8,8 @@ private let log = Logger(subsystem: "local.Shuttle", category: "thumbnails")
 ///
 /// macOS can't render a minimized (or hidden) window, so a live capture of one is usually blank.
 /// To still show a preview for those, the provider keeps a "last seen" image of every window:
-///  - it refreshes the frontmost app's windows every few seconds and whenever apps switch,
-///    so a window you minimize already has a recent picture;
+///  - it refreshes the frontmost app's windows when apps switch, and every 20 s while the screen
+///    is awake, so a window you minimize already has a recent picture;
 ///  - it saves those pictures to ~/Library/Caches/Shuttle/previews, so they survive restarts.
 /// All disk reads and writes happen off the main thread.
 @MainActor
@@ -20,6 +20,9 @@ final class ThumbnailProvider {
 
     private var cache: [CGWindowID: CGImage] = [:]
     private var timer: Timer?
+    private var lastCapture: (pid: pid_t, at: Date)?
+    /// Above this many remembered previews, ones for windows that no longer exist are dropped.
+    private static let cacheLimit = 60
     private nonisolated static let diskDir: URL = {
         let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
         let dir = base.appendingPathComponent("Shuttle/previews", isDirectory: true)
@@ -39,7 +42,9 @@ final class ThumbnailProvider {
             for f in files {
                 guard let id = CGWindowID(f.deletingPathExtension().lastPathComponent),
                       let src = CGImageSourceCreateWithURL(f as CFURL, nil),
-                      let img = CGImageSourceCreateImageAtIndex(src, 0, nil) else { continue }
+                      // Decode now, on this queue, rather than lazily on the main thread at first draw.
+                      let img = CGImageSourceCreateImageAtIndex(src, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
+                else { continue }
                 loaded.append((id, img))
             }
             DispatchQueue.main.async {
@@ -60,19 +65,64 @@ final class ThumbnailProvider {
                                                           object: nil, queue: .main) { _ in
             MainActor.assumeIsolated { ThumbnailProvider.shared.captureFrontmostApp(after: 0.4) }
         }
-        timer = Timer.scheduledTimer(withTimeInterval: 4, repeats: true) { _ in
-            MainActor.assumeIsolated { ThumbnailProvider.shared.captureFrontmostApp(after: 0) }
+        // Stop the periodic refresh while the screen is asleep or locked, and the user is away.
+        let nc = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.screensDidSleepNotification, NSWorkspace.sessionDidResignActiveNotification] {
+            nc.addObserver(forName: name, object: nil, queue: .main) { _ in
+                MainActor.assumeIsolated { ThumbnailProvider.shared.stopTimer() }
+            }
         }
+        for name in [NSWorkspace.screensDidWakeNotification, NSWorkspace.sessionDidBecomeActiveNotification] {
+            nc.addObserver(forName: name, object: nil, queue: .main) { _ in
+                MainActor.assumeIsolated { ThumbnailProvider.shared.startTimer() }
+            }
+        }
+        startTimer()
         captureFrontmostApp(after: 1)
     }
 
-    private func captureFrontmostApp(after delay: TimeInterval) {
+    private func startTimer() {
+        guard timer == nil else { return }
+        let t = Timer(timeInterval: 20, repeats: true) { _ in
+            MainActor.assumeIsolated { ThumbnailProvider.shared.captureFrontmostApp(after: 0, periodic: true) }
+        }
+        t.tolerance = 5 // lets macOS batch the wake-up with others
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
+    }
+
+    private func stopTimer() {
+        timer?.invalidate()
+        timer = nil
+    }
+
+    private func captureFrontmostApp(after delay: TimeInterval, periodic: Bool = false) {
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
             guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
                   pid != ProcessInfo.processInfo.processIdentifier else { return }
+            // The periodic refresh skips an app that was just captured on switching to it.
+            if periodic, let last = self.lastCapture, last.pid == pid, Date().timeIntervalSince(last.at) < 15 { return }
             let ids = WindowManager.onScreenWindowIDs(pid: pid)
             guard !ids.isEmpty else { return }
+            self.lastCapture = (pid, Date())
             self.refresh(ids, offscreen: []) { _, _ in }
+            self.trimCacheIfNeeded()
+        }
+    }
+
+    /// The switcher prunes on every open; between opens the background capture keeps adding
+    /// windows, so drop previews of windows that are gone once there are too many.
+    private func trimCacheIfNeeded() {
+        guard cache.count > Self.cacheLimit else { return }
+        Self.ioQueue.async {
+            let alive = Set(WindowManager.allWindowIDs())
+            guard !alive.isEmpty else { return }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    let provider = ThumbnailProvider.shared
+                    provider.cache = provider.cache.filter { alive.contains($0.key) }
+                }
+            }
         }
     }
 
@@ -81,16 +131,22 @@ final class ThumbnailProvider {
     /// Whether Screen Recording is granted, checked live and without ever prompting.
     /// `CGPreflightScreenCaptureAccess()` keeps its first answer for the whole process, so after the
     /// user grants access we also look at other apps' window titles, which macOS only reveals then.
+    private nonisolated(unsafe) static var screenAccessGranted = false
+
     static var hasScreenAccess: Bool {
-        if CGPreflightScreenCaptureAccess() { return true }
+        // Permission can't be revoked without relaunching the app, so a yes is remembered.
+        if screenAccessGranted { return true }
+        if CGPreflightScreenCaptureAccess() { screenAccessGranted = true; return true }
         let me = getpid()
         let windows = (CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
                        as? [[String: Any]]) ?? []
-        return windows.contains { w in
+        let granted = windows.contains { w in
             (w[kCGWindowOwnerPID as String] as? pid_t) != me
                 && (w[kCGWindowLayer as String] as? Int) == 0
                 && !((w[kCGWindowName as String] as? String) ?? "").isEmpty
         }
+        if granted { screenAccessGranted = true }
+        return granted
     }
 
     /// Capture fresh images. Windows in `offscreen` (minimized/hidden) are attempted too, but a
@@ -103,9 +159,12 @@ final class ThumbnailProvider {
         // Screen Recording pop-up again (the background capture runs every few seconds).
         guard Self.hasScreenAccess else { return }
         let maxPixel = Self.maxPixel
+        let pixelScale = NSScreen.screens.map(\.backingScaleFactor).max() ?? 2
+        // Listing only on-screen windows is much cheaper; off-screen ones are needed only when asked for.
+        let onScreenOnly = offscreen.isEmpty
         // Detached: decoding, the blank check and the JPEG write stay off the main thread.
         Task.detached {
-            guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+            guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: onScreenOnly)
             else { return }
             let targets = content.windows.filter { wanted.contains($0.windowID) }
             await withTaskGroup(of: (CGWindowID, CGImage?).self) { group in
@@ -113,7 +172,7 @@ final class ThumbnailProvider {
                     group.addTask {
                         let filter = SCContentFilter(desktopIndependentWindow: w)
                         let cfg = SCStreamConfiguration()
-                        let scale = min(1, maxPixel / max(w.frame.width, w.frame.height, 1)) * 2
+                        let scale = min(1, maxPixel / max(w.frame.width, w.frame.height, 1)) * pixelScale
                         cfg.width = max(1, Int(w.frame.width * scale))
                         cfg.height = max(1, Int(w.frame.height * scale))
                         cfg.showsCursor = false

@@ -7,11 +7,11 @@ APP=build/Shuttle.app
 # macOS ties Accessibility / Screen Recording permissions to this ID + the signing certificate below.
 BUNDLE_ID="${BUNDLE_ID:-local.Shuttle}"
 SIGNING_NAME="${SIGNING_NAME:-Local App Signing}"
-VERSION="${VERSION:-0.9.1}"   # shown in Finder's Get Info and at the top of the menu
+VERSION="${VERSION:-0.9.2}"   # shown in Finder's Get Info and at the top of the menu
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
-swiftc -O -swift-version 5 -target arm64-apple-macos14.0 \
+swiftc -O -wmo -swift-version 5 -target arm64-apple-macos14.0 \
   -framework AppKit -framework ScreenCaptureKit -framework ServiceManagement \
   Sources/*.swift -o "$APP/Contents/MacOS/Shuttle"
 

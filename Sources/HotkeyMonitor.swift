@@ -28,11 +28,19 @@ final class HotkeyMonitor {
     /// The modifier that opened the current switcher session; releasing it commits.
     private var activeFlag: CGEventFlags = .maskAlternate
 
-    var trigger: TriggerKey {
+    /// Read on every key event, so kept in a stored property and refreshed when settings change.
+    private(set) var trigger: TriggerKey = HotkeyMonitor.readTrigger()
+
+    private static func readTrigger() -> TriggerKey {
         TriggerKey(rawValue: UserDefaults.standard.string(forKey: "trigger") ?? "") ?? .both
     }
 
-    init(switcher: Switcher) { self.switcher = switcher }
+    init(switcher: Switcher) {
+        self.switcher = switcher
+        NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.trigger = HotkeyMonitor.readTrigger() }
+        }
+    }
 
     var isRunning: Bool { tap != nil }
 

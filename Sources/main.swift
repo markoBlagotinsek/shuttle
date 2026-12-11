@@ -10,6 +10,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationDidFinishLaunching(_ note: Notification) {
         guard AppMover.ensureInApplications() else { return }
+        // Default Accessibility timeout is about 6 s; one hung app must never stall Shuttle that long.
+        AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 0.25)
 
         switcher = Switcher()
         monitor = HotkeyMonitor(switcher: switcher)
