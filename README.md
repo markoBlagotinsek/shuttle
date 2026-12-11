@@ -2,6 +2,8 @@
 
 A Windows-style window switcher for macOS. Hold ⌘ or ⌥ and press Tab to see every window with a live preview, then let go to switch.
 
+**[⬇ Download Shuttle for macOS](https://github.com/markoBlagotinsek/shuttle/releases/latest/download/Shuttle.dmg)** · Apple silicon, macOS 14 or later · [all releases](https://github.com/markoBlagotinsek/shuttle/releases)
+
 - ⌘Tab, ⌥Tab or both (choose in the menu bar menu)
 - Live previews, including minimized windows and hidden apps
 - Arrow keys to move, ` to go back, Delete closes the selected window, Esc cancels
