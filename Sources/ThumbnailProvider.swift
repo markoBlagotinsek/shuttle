@@ -1,0 +1,142 @@
+import AppKit
+import ScreenCaptureKit
+import os
+
+private let log = Logger(subsystem: "local.Shuttle", category: "thumbnails")
+
+/// Window previews via ScreenCaptureKit.
+///
+/// macOS can't render a minimized (or hidden) window, so a live capture of one is usually blank.
+/// To still show a preview for those, the provider keeps a "last seen" image of every window:
+///  - it refreshes the frontmost app's windows every few seconds and whenever apps switch,
+///    so a window you minimize already has a recent picture;
+///  - it saves those pictures to ~/Library/Caches/local.WinSwitch, so they survive restarts.
+@MainActor
+final class ThumbnailProvider {
+    static let shared = ThumbnailProvider()
+
+    static let maxPixel: CGFloat = CardView.thumbSize.width * 1.2
+
+    private var cache: [CGWindowID: CGImage] = [:]
+    private var timer: Timer?
+    private let diskDir: URL = {
+        let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        let dir = base.appendingPathComponent("Shuttle/previews", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }()
+
+    func cached(_ id: CGWindowID) -> CGImage? {
+        if let img = cache[id] { return img }
+        let url = diskDir.appendingPathComponent("\(id).jpg")
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let img = CGImageSourceCreateImageAtIndex(src, 0, nil) else { return nil }
+        cache[id] = img
+        return img
+    }
+
+    // MARK: background "last seen" capturing
+
+    func startBackgroundCapture() {
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification,
+                                                          object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { ThumbnailProvider.shared.captureFrontmostApp(after: 0.4) }
+        }
+        timer = Timer.scheduledTimer(withTimeInterval: 4, repeats: true) { _ in
+            MainActor.assumeIsolated { ThumbnailProvider.shared.captureFrontmostApp(after: 0) }
+        }
+        captureFrontmostApp(after: 1)
+    }
+
+    private func captureFrontmostApp(after delay: TimeInterval) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+            guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
+                  pid != ProcessInfo.processInfo.processIdentifier else { return }
+            let ids = WindowManager.onScreenWindowIDs(pid: pid)
+            guard !ids.isEmpty else { return }
+            self.refresh(ids, offscreen: []) { _, _ in }
+        }
+    }
+
+    // MARK: capture
+
+    /// Capture fresh images. Windows in `offscreen` (minimized/hidden) are attempted too, but a
+    /// blank result is discarded so the remembered preview stays. `onImage` runs on the main actor.
+    func refresh(_ ids: [CGWindowID], offscreen: Set<CGWindowID>,
+                 onImage: @escaping @MainActor (CGWindowID, CGImage) -> Void) {
+        let wanted = Set(ids)
+        guard !wanted.isEmpty else { return }
+        // No CGPreflightScreenCaptureAccess() gate: its answer is cached for the process lifetime.
+        let maxPixel = Self.maxPixel
+        Task {
+            guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+            else { return }
+            let targets = content.windows.filter { wanted.contains($0.windowID) }
+            await withTaskGroup(of: (CGWindowID, CGImage?).self) { group in
+                for w in targets {
+                    group.addTask {
+                        let filter = SCContentFilter(desktopIndependentWindow: w)
+                        let cfg = SCStreamConfiguration()
+                        let scale = min(1, maxPixel / max(w.frame.width, w.frame.height, 1)) * 2
+                        cfg.width = max(1, Int(w.frame.width * scale))
+                        cfg.height = max(1, Int(w.frame.height * scale))
+                        cfg.showsCursor = false
+                        cfg.ignoreShadowsSingleWindow = true
+                        let img = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg)
+                        return (w.windowID, img)
+                    }
+                }
+                for await (id, img) in group {
+                    guard let img else { continue }
+                    let wasOffscreen = offscreen.contains(id)
+                    if wasOffscreen && Self.isBlank(img) {
+                        log.info("window \(id) offscreen capture blank; keeping remembered preview")
+                        continue
+                    }
+                    if wasOffscreen { log.info("window \(id) offscreen capture OK") }
+                    await MainActor.run {
+                        self.cache[id] = img
+                        self.saveToDisk(img, id: id)
+                        onImage(id, img)
+                    }
+                }
+            }
+        }
+    }
+
+    /// Drop memory + disk previews of windows that no longer exist.
+    func prune(keeping ids: Set<CGWindowID>) {
+        cache = cache.filter { ids.contains($0.key) }
+        let alive = Set(WindowManager.allWindowIDs())
+        guard !alive.isEmpty,
+              let files = try? FileManager.default.contentsOfDirectory(at: diskDir, includingPropertiesForKeys: nil)
+        else { return }
+        for f in files {
+            if let id = CGWindowID(f.deletingPathExtension().lastPathComponent), !alive.contains(id) {
+                try? FileManager.default.removeItem(at: f)
+            }
+        }
+    }
+
+    private func saveToDisk(_ img: CGImage, id: CGWindowID) {
+        let url = diskDir.appendingPathComponent("\(id).jpg")
+        guard let dest = CGImageDestinationCreateWithURL(url as CFURL, "public.jpeg" as CFString, 1, nil) else { return }
+        CGImageDestinationAddImage(dest, img, [kCGImageDestinationLossyCompressionQuality: 0.75] as CFDictionary)
+        CGImageDestinationFinalize(dest)
+    }
+
+    /// True when nearly every sampled pixel is transparent or black (what a non-rendered window gives).
+    nonisolated private static func isBlank(_ img: CGImage) -> Bool {
+        let w = 32, h = 32
+        var px = [UInt8](repeating: 0, count: w * h * 4)
+        guard let ctx = CGContext(data: &px, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                  space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return true }
+        ctx.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
+        var lit = 0
+        for i in stride(from: 0, to: px.count, by: 4) where px[i + 3] > 25 && (Int(px[i]) + Int(px[i + 1]) + Int(px[i + 2])) > 30 {
+            lit += 1
+        }
+        return lit < (w * h) / 20
+    }
+}
