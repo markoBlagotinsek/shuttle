@@ -54,9 +54,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
         let version = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? ""
-        let header = NSMenuItem(title: "Shuttle \(version)", action: nil, keyEquivalent: "")
-        header.isEnabled = false
-        menu.addItem(header)
+        let versionItem = NSMenuItem(title: "Shuttle \(version)", action: nil, keyEquivalent: "")
+        versionItem.isEnabled = false
+        menu.addItem(versionItem)
         let status = NSMenuItem(title: monitor.isRunning ? "Shuttle is active" : "Waiting for Accessibility permission…",
                                 action: nil, keyEquivalent: "")
         status.isEnabled = false
