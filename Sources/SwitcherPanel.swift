@@ -8,6 +8,8 @@ final class CardView: NSView {
     static let headerHeight: CGFloat = 30
     static let pad: CGFloat = 8
     static var size: NSSize { NSSize(width: thumbSize.width + pad * 2, height: thumbSize.height + headerHeight + pad) }
+    /// Text and header controls never shrink below this, even when the cards do.
+    static let minTextScale: CGFloat = 0.8
 
     let index: Int
     var onHover: ((Int) -> Void)?
@@ -20,7 +22,9 @@ final class CardView: NSView {
     private let bigIconView = NSImageView()
     private let closeButton = NSButton()
     private var tracking: NSTrackingArea?
-    private var hovered = false { didSet { closeButton.isHidden = !hovered } }
+    private var hovered = false {
+        didSet { closeButton.isHidden = !hovered; updateLook() }
+    }
 
     var isSelected = false { didSet { updateLook() } }
 
@@ -32,63 +36,88 @@ final class CardView: NSView {
         layer?.cornerRadius = 6
         layer?.borderWidth = 2
 
+        // Thumbnail area follows the card scale; the header (icon, title, close) keeps a readable size.
+        let t = max(scale, CardView.minTextScale)
         let pad = CardView.pad * scale
-        let header = CardView.headerHeight * scale
+        let header = CardView.headerHeight * t
         let w = bounds.width, h = bounds.height
+        let iconSide = 20 * t
 
         iconView.image = window.icon
         iconView.imageScaling = .scaleProportionallyUpOrDown
-        iconView.frame = NSRect(x: pad, y: h - header + (header - 20 * scale) / 2, width: 20 * scale, height: 20 * scale)
+        iconView.frame = NSRect(x: pad, y: h - header + (header - iconSide) / 2, width: iconSide, height: iconSide)
+        iconView.setAccessibilityElement(false)
         addSubview(iconView)
 
-        switch window.kind {
-        case .normal: titleLabel.stringValue = window.title
-        case .minimized: titleLabel.stringValue = "\(window.title) (minimized)"
-        case .hidden: titleLabel.stringValue = "\(window.title) (hidden)"
-        case .appOnly: titleLabel.stringValue = "\(window.title) (no windows)"
-        }
+        let title = CardView.displayTitle(window)
         // Windows that aren't on screen look slightly faded, like a paused preview.
         let offscreen = window.kind != .normal
         thumbView.alphaValue = offscreen ? 0.7 : 1
         bigIconView.alphaValue = offscreen ? 0.75 : 1
+        titleLabel.stringValue = title
         titleLabel.textColor = .white
-        titleLabel.font = .systemFont(ofSize: 12.5 * max(scale, 0.8), weight: .medium)
+        let titleFont = NSFont.systemFont(ofSize: 12.5 * t, weight: .medium)
+        titleLabel.font = titleFont
         titleLabel.lineBreakMode = .byTruncatingTail
         titleLabel.cell?.truncatesLastVisibleLine = true
         titleLabel.toolTip = "\(window.appName) — \(window.title)"
-        let labelX = iconView.frame.maxX + 6 * scale
-        titleLabel.frame = NSRect(x: labelX, y: iconView.frame.minY + 1, width: w - labelX - pad - 22 * scale, height: 18 * scale)
+        titleLabel.setAccessibilityElement(false)
+        let labelX = iconView.frame.maxX + 6 * t
+        let labelH = ceil(titleFont.ascender - titleFont.descender + titleFont.leading) + 2
+        titleLabel.frame = NSRect(x: labelX, y: iconView.frame.midY - labelH / 2,
+                                  width: w - labelX - pad - iconSide - 2 * t, height: labelH)
         addSubview(titleLabel)
 
-        closeButton.title = "✕"
+        let closeLabel = String(localized: "Close Window", comment: "Close button on a switcher card")
+        closeButton.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: closeLabel)?
+            .withSymbolConfiguration(.init(pointSize: 10 * t, weight: .bold))
+        closeButton.imagePosition = .imageOnly
         closeButton.isBordered = false
-        closeButton.font = .systemFont(ofSize: 12 * max(scale, 0.8), weight: .bold)
         closeButton.contentTintColor = .white
-        closeButton.frame = NSRect(x: w - pad - 20 * scale, y: iconView.frame.minY, width: 20 * scale, height: 20 * scale)
+        closeButton.toolTip = closeLabel
+        closeButton.setAccessibilityLabel(closeLabel)
+        closeButton.frame = NSRect(x: w - pad - iconSide, y: iconView.frame.minY, width: iconSide, height: iconSide)
         closeButton.target = self
         closeButton.action = #selector(closeClicked)
         closeButton.isHidden = true
         closeButton.wantsLayer = true
         closeButton.layer?.cornerRadius = 3
-        closeButton.layer?.backgroundColor = NSColor(calibratedRed: 0.85, green: 0.15, blue: 0.15, alpha: 0.9).cgColor
+        closeButton.layer?.backgroundColor = NSColor.systemRed.withAlphaComponent(0.9).cgColor
         addSubview(closeButton)
 
-        let thumbRect = NSRect(x: pad, y: pad, width: w - pad * 2, height: h - header - pad)
+        let thumbRect = NSRect(x: pad, y: pad, width: w - pad * 2, height: max(1, h - header - pad))
         thumbView.frame = thumbRect
         thumbView.imageScaling = .scaleProportionallyUpOrDown
         thumbView.imageAlignment = .alignCenter
+        thumbView.setAccessibilityElement(false)
         addSubview(thumbView)
 
         bigIconView.image = window.icon
         bigIconView.imageScaling = .scaleProportionallyUpOrDown
-        let iconSide = min(72 * scale, thumbRect.height * 0.7)
-        bigIconView.frame = NSRect(x: thumbRect.midX - iconSide / 2, y: thumbRect.midY - iconSide / 2, width: iconSide, height: iconSide)
+        let bigSide = min(72 * scale, thumbRect.height * 0.7)
+        bigIconView.frame = NSRect(x: thumbRect.midX - bigSide / 2, y: thumbRect.midY - bigSide / 2, width: bigSide, height: bigSide)
+        bigIconView.setAccessibilityElement(false)
         addSubview(bigIconView)
+
+        // VoiceOver: the whole card is one button named "App, Title".
+        setAccessibilityElement(true)
+        setAccessibilityRole(.button)
+        setAccessibilityLabel(window.appName == window.title ? title : "\(window.appName), \(title)")
 
         updateLook()
     }
 
-    required init?(coder: NSCoder) { fatalError() }
+    required init?(coder: NSCoder) { fatalError("CardView is created in code only") }
+
+    /// Title with the window's state, e.g. "Notes (minimized)".
+    static func displayTitle(_ window: SwitchableWindow) -> String {
+        switch window.kind {
+        case .normal: return window.title
+        case .minimized: return String(localized: "\(window.title) (minimized)", comment: "Switcher card: minimized window")
+        case .hidden: return String(localized: "\(window.title) (hidden)", comment: "Switcher card: window of a hidden app")
+        case .appOnly: return String(localized: "\(window.title) (no windows)", comment: "Switcher card: running app with no windows")
+        }
+    }
 
     func setThumbnail(_ img: CGImage?) {
         guard let img else { return }
@@ -105,22 +134,29 @@ final class CardView: NSView {
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if let tracking { removeTrackingArea(tracking) }
-        let t = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways], owner: self)
+        let t = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect],
+                               owner: self)
         addTrackingArea(t)
         tracking = t
     }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-    override func mouseEntered(with event: NSEvent) { hovered = true; updateLook() }
-    override func mouseExited(with event: NSEvent) { hovered = false; updateLook() }
+    override func mouseEntered(with event: NSEvent) { hovered = true }
+    override func mouseExited(with event: NSEvent) { hovered = false }
     override func mouseMoved(with event: NSEvent) { if !hovered { hovered = true }; onHover?(index) }
     override func mouseUp(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
         if bounds.contains(p) { onClick?(index) }
     }
     override func mouseDown(with event: NSEvent) {}
+    override func accessibilityPerformPress() -> Bool { onClick?(index); return true }
 
     @objc private func closeClicked() { onClose?(index) }
+}
+
+/// Top-down coordinates for the card grid, so it starts scrolled to the first row.
+private final class FlippedView: NSView {
+    override var isFlipped: Bool { true }
 }
 
 // MARK: - Panel
@@ -128,12 +164,19 @@ final class CardView: NSView {
 @MainActor
 final class SwitcherPanel: NSPanel {
     private let blur = NSVisualEffectView()
+    private let scrollView = NSScrollView()
+    private let grid = FlippedView()
     private var cards: [CardView] = []
+    private var selectedIndex = -1
     private(set) var columns = 1
 
     var onHover: ((Int) -> Void)?
     var onClick: ((Int) -> Void)?
     var onClose: ((Int) -> Void)?
+
+    private static let outer: CGFloat = 16
+    private static let gap: CGFloat = 6
+    private static let minScale: CGFloat = 0.45
 
     init() {
         super.init(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
@@ -154,19 +197,36 @@ final class SwitcherPanel: NSPanel {
         blur.layer?.cornerRadius = 10
         blur.layer?.masksToBounds = true
         contentView = blur
+
+        scrollView.drawsBackground = false
+        scrollView.hasVerticalScroller = true
+        scrollView.autohidesScrollers = true
+        scrollView.scrollerStyle = .overlay
+        scrollView.autoresizingMask = [.width, .height]
+        scrollView.documentView = grid
+        blur.addSubview(scrollView)
+
+        setAccessibilityLabel(String(localized: "Window switcher", comment: "VoiceOver name of the switcher panel"))
     }
 
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
 
-    func present(_ windows: [SwitchableWindow], selected: Int) {
+    /// Lays out one card per window on the screen under the mouse. Returns false when there's no screen to use.
+    @discardableResult
+    func present(_ windows: [SwitchableWindow], selected: Int) -> Bool {
         cards.forEach { $0.removeFromSuperview() }
         cards.removeAll()
+        selectedIndex = -1
 
-        let screen = NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) } ?? NSScreen.main!
+        let mouse = NSEvent.mouseLocation
+        guard let screen = NSScreen.screens.first(where: { NSMouseInRect(mouse, $0.frame, false) })
+                ?? NSScreen.main ?? NSScreen.screens.first
+        else { return false }
         let vis = screen.visibleFrame
-        let outer: CGFloat = 16, gap: CGFloat = 6
+        let outer = Self.outer, gap = Self.gap
         let base = CardView.size
+        let maxHeight = vis.height * 0.9
 
         // Find a scale and column count that fits the screen (wraps into rows like Windows).
         let n = max(windows.count, 1)
@@ -177,14 +237,17 @@ final class SwitcherPanel: NSPanel {
             cols = max(1, min(n, Int((vis.width * 0.92 - outer * 2 + gap) / (cw + gap))))
             rows = Int(ceil(Double(n) / Double(cols)))
             let totalH = CGFloat(rows) * ch + CGFloat(rows - 1) * gap + outer * 2
-            if totalH <= vis.height * 0.9 || scale <= 0.45 { break }
+            if totalH <= maxHeight || scale <= Self.minScale { break }
             scale -= 0.05
         }
         columns = cols
         let cw = base.width * scale, ch = base.height * scale
         let width = CGFloat(cols) * cw + CGFloat(cols - 1) * gap + outer * 2
-        let height = CGFloat(rows) * ch + CGFloat(rows - 1) * gap + outer * 2
+        let contentHeight = CGFloat(rows) * ch + CGFloat(rows - 1) * gap + outer * 2
+        // Even the smallest cards don't fit: cap the panel and let the grid scroll.
+        let height = min(contentHeight, maxHeight)
 
+        grid.frame = NSRect(x: 0, y: 0, width: width, height: contentHeight)
         for (i, w) in windows.enumerated() {
             let card = CardView(window: w, index: i, scale: scale)
             let row = i / cols, col = i % cols
@@ -192,23 +255,35 @@ final class SwitcherPanel: NSPanel {
             let inRow = row == rows - 1 ? n - row * cols : cols
             let rowWidth = CGFloat(inRow) * cw + CGFloat(inRow - 1) * gap
             let x0 = (width - rowWidth) / 2
-            card.frame.origin = NSPoint(x: x0 + CGFloat(col) * (cw + gap),
-                                        y: height - outer - ch - CGFloat(row) * (ch + gap))
+            card.frame.origin = NSPoint(x: x0 + CGFloat(col) * (cw + gap), y: outer + CGFloat(row) * (ch + gap))
             card.setThumbnail(ThumbnailProvider.shared.cached(w.id))
             card.onHover = { [weak self] in self?.onHover?($0) }
             card.onClick = { [weak self] in self?.onClick?($0) }
             card.onClose = { [weak self] in self?.onClose?($0) }
-            blur.addSubview(card)
+            grid.addSubview(card)
             cards.append(card)
         }
 
         let frame = NSRect(x: vis.midX - width / 2, y: vis.midY - height / 2, width: width, height: height)
         setFrame(frame, display: false)
+        scrollView.frame = blur.bounds
+        grid.scroll(.zero)
         select(selected)
+        return true
     }
 
     func select(_ index: Int) {
+        // Hover calls this on every mouse move; only react to a real change.
+        guard index != selectedIndex else { return }
+        selectedIndex = index
         for (i, c) in cards.enumerated() { c.isSelected = i == index }
+        guard cards.indices.contains(index) else { return }
+        let card = cards[index]
+        grid.scrollToVisible(card.frame.insetBy(dx: 0, dy: -Self.outer))
+        // The panel never takes focus, so tell VoiceOver which window is selected.
+        NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested,
+                             userInfo: [.announcement: card.accessibilityLabel() ?? "",
+                                        .priority: NSAccessibilityPriorityLevel.high.rawValue])
     }
 
     func setThumbnail(at index: Int, _ img: CGImage) {

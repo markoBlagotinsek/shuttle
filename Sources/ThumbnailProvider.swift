@@ -10,7 +10,8 @@ private let log = Logger(subsystem: "local.Shuttle", category: "thumbnails")
 /// To still show a preview for those, the provider keeps a "last seen" image of every window:
 ///  - it refreshes the frontmost app's windows every few seconds and whenever apps switch,
 ///    so a window you minimize already has a recent picture;
-///  - it saves those pictures to ~/Library/Caches/Shuttle, so they survive restarts.
+///  - it saves those pictures to ~/Library/Caches/Shuttle/previews, so they survive restarts.
+/// All disk reads and writes happen off the main thread.
 @MainActor
 final class ThumbnailProvider {
     static let shared = ThumbnailProvider()
@@ -19,25 +20,42 @@ final class ThumbnailProvider {
 
     private var cache: [CGWindowID: CGImage] = [:]
     private var timer: Timer?
-    private let diskDir: URL = {
+    private nonisolated static let diskDir: URL = {
         let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
         let dir = base.appendingPathComponent("Shuttle/previews", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
     }()
+    private nonisolated static let ioQueue = DispatchQueue(label: "Shuttle.thumbnails.io", qos: .utility)
 
-    func cached(_ id: CGWindowID) -> CGImage? {
-        if let img = cache[id] { return img }
-        let url = diskDir.appendingPathComponent("\(id).jpg")
-        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
-              let img = CGImageSourceCreateImageAtIndex(src, 0, nil) else { return nil }
-        cache[id] = img
-        return img
+    /// Memory only: the disk cache is loaded in the background at launch (`preloadFromDisk`).
+    func cached(_ id: CGWindowID) -> CGImage? { cache[id] }
+
+    /// Reads the previews saved by earlier runs, without touching the main thread.
+    private func preloadFromDisk() {
+        Self.ioQueue.async {
+            let files = (try? FileManager.default.contentsOfDirectory(at: Self.diskDir, includingPropertiesForKeys: nil)) ?? []
+            var loaded: [(CGWindowID, CGImage)] = []
+            for f in files {
+                guard let id = CGWindowID(f.deletingPathExtension().lastPathComponent),
+                      let src = CGImageSourceCreateWithURL(f as CFURL, nil),
+                      let img = CGImageSourceCreateImageAtIndex(src, 0, nil) else { continue }
+                loaded.append((id, img))
+            }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    let provider = ThumbnailProvider.shared
+                    // A fresh capture made meanwhile wins over the saved one.
+                    for (id, img) in loaded where provider.cache[id] == nil { provider.cache[id] = img }
+                }
+            }
+        }
     }
 
     // MARK: background "last seen" capturing
 
     func startBackgroundCapture() {
+        preloadFromDisk()
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification,
                                                           object: nil, queue: .main) { _ in
             MainActor.assumeIsolated { ThumbnailProvider.shared.captureFrontmostApp(after: 0.4) }
@@ -85,7 +103,8 @@ final class ThumbnailProvider {
         // Screen Recording pop-up again (the background capture runs every few seconds).
         guard Self.hasScreenAccess else { return }
         let maxPixel = Self.maxPixel
-        Task {
+        // Detached: decoding, the blank check and the JPEG write stay off the main thread.
+        Task.detached {
             guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
             else { return }
             let targets = content.windows.filter { wanted.contains($0.windowID) }
@@ -111,9 +130,9 @@ final class ThumbnailProvider {
                         continue
                     }
                     if wasOffscreen { log.info("window \(id) offscreen capture OK") }
+                    Self.saveToDisk(img, id: id)
                     await MainActor.run {
                         self.cache[id] = img
-                        self.saveToDisk(img, id: id)
                         onImage(id, img)
                     }
                 }
@@ -124,22 +143,27 @@ final class ThumbnailProvider {
     /// Drop memory + disk previews of windows that no longer exist.
     func prune(keeping ids: Set<CGWindowID>) {
         cache = cache.filter { ids.contains($0.key) }
-        let alive = Set(WindowManager.allWindowIDs())
-        guard !alive.isEmpty,
-              let files = try? FileManager.default.contentsOfDirectory(at: diskDir, includingPropertiesForKeys: nil)
-        else { return }
-        for f in files {
-            if let id = CGWindowID(f.deletingPathExtension().lastPathComponent), !alive.contains(id) {
-                try? FileManager.default.removeItem(at: f)
+        Self.ioQueue.async {
+            let alive = Set(WindowManager.allWindowIDs())
+            guard !alive.isEmpty,
+                  let files = try? FileManager.default.contentsOfDirectory(at: Self.diskDir, includingPropertiesForKeys: nil)
+            else { return }
+            for f in files {
+                if let id = CGWindowID(f.deletingPathExtension().lastPathComponent), !alive.contains(id) {
+                    try? FileManager.default.removeItem(at: f)
+                }
             }
         }
     }
 
-    private func saveToDisk(_ img: CGImage, id: CGWindowID) {
+    /// Writes on the serial I/O queue so a prune and a save never race on the same file.
+    nonisolated private static func saveToDisk(_ img: CGImage, id: CGWindowID) {
         let url = diskDir.appendingPathComponent("\(id).jpg")
-        guard let dest = CGImageDestinationCreateWithURL(url as CFURL, "public.jpeg" as CFString, 1, nil) else { return }
-        CGImageDestinationAddImage(dest, img, [kCGImageDestinationLossyCompressionQuality: 0.75] as CFDictionary)
-        CGImageDestinationFinalize(dest)
+        ioQueue.async {
+            guard let dest = CGImageDestinationCreateWithURL(url as CFURL, "public.jpeg" as CFString, 1, nil) else { return }
+            CGImageDestinationAddImage(dest, img, [kCGImageDestinationLossyCompressionQuality: 0.75] as CFDictionary)
+            CGImageDestinationFinalize(dest)
+        }
     }
 
     /// True when nearly every sampled pixel is transparent or black (what a non-rendered window gives).

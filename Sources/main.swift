@@ -57,40 +57,58 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let versionItem = NSMenuItem(title: "Shuttle \(version)", action: nil, keyEquivalent: "")
         versionItem.isEnabled = false
         menu.addItem(versionItem)
-        let status = NSMenuItem(title: monitor.isRunning ? "Shuttle is active" : "Waiting for Accessibility permission…",
+        let status = NSMenuItem(title: monitor.isRunning
+                                    ? String(localized: "Shuttle is active", comment: "Menu status line")
+                                    : String(localized: "Waiting for Accessibility permission…", comment: "Menu status line"),
                                 action: nil, keyEquivalent: "")
         status.isEnabled = false
         menu.addItem(status)
         menu.addItem(.separator())
 
-        let header = NSMenuItem(title: "Shortcut", action: nil, keyEquivalent: "")
-        header.isEnabled = false
-        menu.addItem(header)
-        menu.addItem(item("⌘ Command or ⌥ Option + Tab", #selector(useBoth), on: monitor.trigger == .both))
-        menu.addItem(item("⌥ Option + Tab only", #selector(useOption), on: monitor.trigger == .option))
-        menu.addItem(item("⌘ Command + Tab only", #selector(useCommand), on: monitor.trigger == .command))
+        menu.addItem(.sectionHeader(title: String(localized: "Shortcut", comment: "Menu section header")))
+        menu.addItem(item(String(localized: "⌘ Command or ⌥ Option + Tab", comment: "Shortcut choice"),
+                          #selector(useBoth), on: monitor.trigger == .both))
+        menu.addItem(item(String(localized: "⌥ Option + Tab only", comment: "Shortcut choice"),
+                          #selector(useOption), on: monitor.trigger == .option))
+        menu.addItem(item(String(localized: "⌘ Command + Tab only", comment: "Shortcut choice"),
+                          #selector(useCommand), on: monitor.trigger == .command))
         menu.addItem(.separator())
-        menu.addItem(item("Include minimized & hidden windows", #selector(toggleMinimized), on: switcher.includeMinimized))
-        menu.addItem(item("Include running apps with no windows", #selector(toggleWindowless), on: switcher.includeWindowlessApps))
+        menu.addItem(item(String(localized: "Include minimized & hidden windows", comment: "Menu toggle"),
+                          #selector(toggleMinimized), on: switcher.includeMinimized))
+        menu.addItem(item(String(localized: "Include running apps with no windows", comment: "Menu toggle"),
+                          #selector(toggleWindowless), on: switcher.includeWindowlessApps))
         menu.addItem(.separator())
 
-        menu.addItem(item("Launch at login", #selector(toggleLogin), on: SMAppService.mainApp.status == .enabled))
+        let loginStatus = SMAppService.mainApp.status
+        if loginStatus == .requiresApproval {
+            // Registered, but the user has to allow it in System Settings: say so instead of showing "off".
+            let login = item(String(localized: "Launch at login: allow in System Settings…", comment: "Menu item when the login item needs approval"),
+                             #selector(toggleLogin), on: false)
+            login.state = .mixed
+            menu.addItem(login)
+        } else {
+            menu.addItem(item(String(localized: "Launch at login", comment: "Menu toggle"),
+                              #selector(toggleLogin), on: loginStatus == .enabled))
+        }
         menu.addItem(.separator())
 
         if !AXIsProcessTrusted() {
-            menu.addItem(item("Grant Accessibility…", #selector(openAX), on: false))
+            menu.addItem(item(String(localized: "Grant Accessibility…", comment: "Menu item"), #selector(openAX), on: false))
         }
         let needsScreen = !ThumbnailProvider.hasScreenAccess
         if needsScreen {
-            menu.addItem(item("Grant Screen Recording (for previews)…", #selector(openScreen), on: false))
+            menu.addItem(item(String(localized: "Grant Screen Recording (for previews)…", comment: "Menu item"),
+                              #selector(openScreen), on: false))
         }
         if !AXIsProcessTrusted() || needsScreen {
-            let hint = NSMenuItem(title: "Drag Shuttle from the Finder window into the list, then switch it on", action: nil, keyEquivalent: "")
+            let hint = NSMenuItem(title: String(localized: "Drag Shuttle from the Finder window into the list, then switch it on", comment: "Menu hint"),
+                                  action: nil, keyEquivalent: "")
             hint.isEnabled = false
             menu.addItem(hint)
         }
-        menu.addItem(item("Restart Shuttle (after granting permissions)", #selector(restart), on: false))
-        menu.addItem(item("Quit Shuttle", #selector(quit), on: false, key: "q"))
+        menu.addItem(item(String(localized: "Restart Shuttle (after granting permissions)", comment: "Menu item"),
+                          #selector(restart), on: false))
+        menu.addItem(item(String(localized: "Quit Shuttle", comment: "Menu item"), #selector(quit), on: false, key: "q"))
     }
 
     private func item(_ title: String, _ sel: Selector, on: Bool, key: String = "") -> NSMenuItem {
@@ -110,11 +128,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         UserDefaults.standard.set(!switcher.includeWindowlessApps, forKey: "includeWindowlessApps")
     }
     @objc private func toggleLogin() {
+        let service = SMAppService.mainApp
+        if service.status == .requiresApproval {
+            SMAppService.openSystemSettingsLoginItems()
+            return
+        }
         do {
-            if SMAppService.mainApp.status == .enabled { try SMAppService.mainApp.unregister() }
-            else { try SMAppService.mainApp.register() }
+            if service.status == .enabled { try service.unregister() } else { try service.register() }
         } catch {
-            let a = NSAlert(); a.messageText = "Couldn't change login item"; a.informativeText = error.localizedDescription; a.runModal()
+            NSLog("Shuttle: login item change failed: \(error.localizedDescription)")
+            let alert = NSAlert()
+            alert.messageText = String(localized: "Couldn't change Launch at Login", comment: "Alert title")
+            alert.informativeText = String(localized: "macOS didn't let Shuttle change this setting. You can turn Shuttle on or off in System Settings → General → Login Items.",
+                                           comment: "Alert text when the login item can't be changed")
+            alert.addButton(withTitle: String(localized: "Open Login Items", comment: "Alert button"))
+            alert.addButton(withTitle: String(localized: "Cancel", comment: "Alert button"))
+            NSApp.activate()   // accessory app: otherwise the alert can open behind other windows
+            if alert.runModal() == .alertFirstButtonReturn { SMAppService.openSystemSettingsLoginItems() }
         }
     }
     @objc private func openAX() { openPrivacyPane("Privacy_Accessibility") }
