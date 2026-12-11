@@ -10,9 +10,9 @@ A Windows-style window switcher for macOS. Hold ⌘ or ⌥ and press Tab to see 
 
 ## Install
 
-Open `Shuttle.dmg` and drag **Shuttle** onto the **Applications** folder in the window that appears, then open it from Applications. If you open it from anywhere else, Shuttle offers to move itself to Applications first, because macOS keeps its permissions only for that copy.
+Download `Shuttle.dmg` from the [latest release](https://github.com/markoBlagotinsek/shuttle/releases/latest), open it and drag **Shuttle** onto the **Applications** folder in the window that appears, then open it from Applications. If you open it from anywhere else, Shuttle offers to move itself to Applications first, because macOS keeps its permissions only for that copy.
 
-The app is signed with a local, self-signed identity, not an Apple Developer ID, so on another Mac the first launch needs right-click → **Open**.
+Shuttle is signed with a local, self-signed identity, not an Apple Developer ID, so macOS blocks its first launch on another Mac. Go to System Settings → Privacy & Security and click **Open Anyway** next to the message about Shuttle. It runs on Apple silicon Macs with macOS 14 or later.
 
 ## Build
 
