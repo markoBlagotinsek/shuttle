@@ -1,11 +1,12 @@
 import AppKit
 import ApplicationServices
 
-/// One entry in the switcher: a window, or a running app that has no window to show.
+/// One entry in the switcher: a window, or a running app that has no window to show
+/// (`appOnly`: it has none; `elsewhere`: they're on another Space or left out by the settings).
 struct SwitchableWindow {
-    enum Kind { case normal, minimized, hidden, appOnly }
+    enum Kind { case normal, minimized, hidden, elsewhere, appOnly }
 
-    let id: CGWindowID          // for .appOnly a synthetic id that never clashes with a real window
+    let id: CGWindowID          // for .elsewhere and .appOnly a synthetic id that never clashes with a real window
     let pid: pid_t
     let title: String
     let appName: String
@@ -22,6 +23,9 @@ private typealias GetProcessForPIDFn = @convention(c) (pid_t, UnsafeMutablePoint
 private typealias SetFrontProcessFn = @convention(c) (UnsafeMutablePointer<ProcessSerialNumber>, CGWindowID, UInt32) -> CGError
 private typealias PostEventRecordFn = @convention(c) (UnsafeMutablePointer<ProcessSerialNumber>, UnsafeMutablePointer<UInt8>) -> CGError
 
+private typealias MainConnectionFn = @convention(c) () -> Int32
+private typealias SpacesForWindowsFn = @convention(c) (Int32, Int32, CFArray) -> Unmanaged<CFArray>?
+
 private enum Private {
     static let hi = dlopen("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices", RTLD_LAZY)
     static let sky = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY)
@@ -35,6 +39,8 @@ private enum Private {
     static let axGetWindow = sym(hi, "_AXUIElementGetWindow", as: AXGetWindowFn.self)
     static let getProcessForPID = sym(hi, "GetProcessForPID", as: GetProcessForPIDFn.self)
     static let setFrontProcess = sym(sky, "_SLPSSetFrontProcessWithOptions", as: SetFrontProcessFn.self)
+    static let mainConnection = sym(sky, "CGSMainConnectionID", as: MainConnectionFn.self)
+    static let spacesForWindows = sym(sky, "CGSCopySpacesForWindows", as: SpacesForWindowsFn.self)
     static let postEventRecord = sym(sky, "SLPSPostEventRecordTo", as: PostEventRecordFn.self)
 }
 
@@ -104,17 +110,43 @@ enum WindowManager {
             }
         }
 
-        // 3. Running apps with no windows at all (e.g. after closing the last window).
+        // 3. Running apps with no window listed: none at all, or only on other Spaces.
         if includeWindowlessApps {
+            let elsewhere = pidsWithWindowsElsewhere(anySpace: !includeMinimized)
             for pid in orderedApps where !pidsWithWindows.contains(pid) {
                 guard let app = apps[pid] else { continue }
                 let appName = app.localizedName ?? "App"
                 result.append(SwitchableWindow(id: CGWindowID.max - CGWindowID(UInt32(bitPattern: pid)),
                                                pid: pid, title: appName, appName: appName,
-                                               icon: app.icon ?? NSImage(), frame: .zero, kind: .appOnly))
+                                               icon: app.icon ?? NSImage(), frame: .zero,
+                                               kind: elsewhere.contains(pid) ? .elsewhere : .appOnly))
             }
         }
         return result
+    }
+
+    /// Apps that own a real window on another Space, or on any Space when minimized windows are left out
+    /// of the list. (A window that is off screen but on the current Space is closed or minimized.)
+    /// Without the private call every window of a plausible size counts, so nothing is quit by mistake.
+    private static func pidsWithWindowsElsewhere(anySpace: Bool) -> Set<pid_t> {
+        let list = (CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID)
+                    as? [[String: Any]]) ?? []
+        var pids = Set<pid_t>()
+        for info in list {
+            guard (info[kCGWindowLayer as String] as? Int) == 0,
+                  (info[kCGWindowAlpha as String] as? Double ?? 1) > 0,
+                  let pid = info[kCGWindowOwnerPID as String] as? pid_t, !pids.contains(pid),
+                  let id = info[kCGWindowNumber as String] as? CGWindowID,
+                  let dict = info[kCGWindowBounds as String] as? NSDictionary,
+                  let bounds = CGRect(dictionaryRepresentation: dict), bounds.width > 60, bounds.height > 40
+            else { continue }
+            if let connection = Private.mainConnection, let spaces = Private.spacesForWindows {
+                let found = spaces(connection(), anySpace ? 7 : 6 /* all : other Spaces */, [id] as CFArray)?.takeRetainedValue() as? [Any]
+                guard found?.isEmpty == false else { continue }
+            }
+            pids.insert(pid)
+        }
+        return pids
     }
 
     /// Normal-layer, on-screen windows of one app (for background preview capture).
@@ -138,8 +170,9 @@ enum WindowManager {
     static func focus(_ win: SwitchableWindow) {
         let app = NSRunningApplication(processIdentifier: win.pid)
 
-        if win.kind == .appOnly {
-            // Re-open the app the way clicking its Dock icon does (most apps then open a window).
+        if win.kind == .appOnly || win.kind == .elsewhere {
+            // Re-open the app the way clicking its Dock icon does (most apps then open a window,
+            // and macOS moves to the Space their windows are on).
             if let url = app?.bundleURL {
                 let cfg = NSWorkspace.OpenConfiguration()
                 cfg.activates = true

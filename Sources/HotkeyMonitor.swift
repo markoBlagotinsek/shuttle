@@ -82,6 +82,9 @@ final class HotkeyMonitor {
                 return nil
             }
             guard switcher.isActive else { break }
+            // The trigger isn't held any more: either its release was missed, or the switch is about to
+            // happen. Keys typed now belong to the app, not to the switcher.
+            guard flags.contains(activeFlag) else { switcher.triggerReleased(); break }
             switch key {
             case 53: switcher.cancel()                      // Esc
             case 36, 76, 49: switcher.commit()              // Return, Enter, Space
@@ -95,7 +98,7 @@ final class HotkeyMonitor {
             }
             return nil
         case .keyUp:
-            if switcher.isActive || (key == 48 && chordHeld) { return nil }
+            if (switcher.isActive && flags.contains(activeFlag)) || (key == 48 && chordHeld) { return nil }
         case .flagsChanged:
             if switcher.isActive && !flags.contains(activeFlag) { switcher.commit() }
         default: break

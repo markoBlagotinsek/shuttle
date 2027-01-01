@@ -115,6 +115,7 @@ final class CardView: NSView {
         case .normal: return window.title
         case .minimized: return String(localized: "\(window.title) (minimized)", comment: "Switcher card: minimized window")
         case .hidden: return String(localized: "\(window.title) (hidden)", comment: "Switcher card: window of a hidden app")
+        case .elsewhere: return String(localized: "\(window.title) (windows elsewhere)", comment: "Switcher card: app whose windows are on another Space or left out of the list")
         case .appOnly: return String(localized: "\(window.title) (no windows)", comment: "Switcher card: running app with no windows")
         }
     }

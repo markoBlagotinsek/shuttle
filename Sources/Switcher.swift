@@ -76,6 +76,11 @@ final class Switcher {
         }
     }
 
+    /// A key arrived without the trigger held. An open panel closes; a switch still loading goes ahead.
+    func triggerReleased() {
+        if loaded { cancel() } else { commit() }
+    }
+
     func cancel() {
         guard isActive else { return }
         finish()
@@ -110,7 +115,7 @@ final class Switcher {
         DispatchQueue.main.asyncAfter(deadline: .now() + remaining, execute: work)
 
         // Minimized/hidden windows are attempted too; a blank result keeps the remembered preview.
-        let ids = windows.filter { $0.kind != .appOnly }.map(\.id)
+        let ids = windows.filter { $0.kind != .appOnly && $0.kind != .elsewhere }.map(\.id)
         let offscreen = Set(windows.filter { $0.kind == .minimized || $0.kind == .hidden }.map(\.id))
         ThumbnailProvider.shared.refresh(ids, offscreen: offscreen) { [weak self] id, img in
             guard let self, self.isActive, let i = self.windows.firstIndex(where: { $0.id == id }) else { return }
@@ -131,6 +136,8 @@ final class Switcher {
 
     private func closeWindow(at i: Int) {
         guard isActive, loaded, windows.indices.contains(i) else { return }
+        // Its windows are open on another Space and can't be closed from here (and it must not quit).
+        guard windows[i].kind != .elsewhere else { NSSound.beep(); return }
         WindowManager.close(windows[i])
         windows.remove(at: i)
         if windows.isEmpty { cancel(); return }

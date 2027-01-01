@@ -10,8 +10,8 @@ private let log = Logger(subsystem: "local.Shuttle", category: "thumbnails")
 /// To still show a preview for those, the provider keeps a "last seen" image of every window:
 ///  - it refreshes the frontmost app's windows when apps switch, and every 20 s while the screen
 ///    is awake, so a window you minimize already has a recent picture;
-///  - it saves those pictures to ~/Library/Caches/Shuttle/previews, so they survive restarts.
-/// All disk reads and writes happen off the main thread.
+///  - the pictures stay in memory only: they can show anything on screen, and macOS hands out window
+///    numbers anew after a restart, so a saved one could end up on the wrong window.
 @MainActor
 final class ThumbnailProvider {
     static let shared = ThumbnailProvider()
@@ -23,44 +23,20 @@ final class ThumbnailProvider {
     private var lastCapture: (pid: pid_t, at: Date)?
     /// Above this many remembered previews, ones for windows that no longer exist are dropped.
     private static let cacheLimit = 60
-    private nonisolated static let diskDir: URL = {
-        let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-        let dir = base.appendingPathComponent("Shuttle/previews", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
-    }()
-    private nonisolated static let ioQueue = DispatchQueue(label: "Shuttle.thumbnails.io", qos: .utility)
-
-    /// Memory only: the disk cache is loaded in the background at launch (`preloadFromDisk`).
     func cached(_ id: CGWindowID) -> CGImage? { cache[id] }
 
-    /// Reads the previews saved by earlier runs, without touching the main thread.
-    private func preloadFromDisk() {
-        Self.ioQueue.async {
-            let files = (try? FileManager.default.contentsOfDirectory(at: Self.diskDir, includingPropertiesForKeys: nil)) ?? []
-            var loaded: [(CGWindowID, CGImage)] = []
-            for f in files {
-                guard let id = CGWindowID(f.deletingPathExtension().lastPathComponent),
-                      let src = CGImageSourceCreateWithURL(f as CFURL, nil),
-                      // Decode now, on this queue, rather than lazily on the main thread at first draw.
-                      let img = CGImageSourceCreateImageAtIndex(src, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
-                else { continue }
-                loaded.append((id, img))
-            }
-            DispatchQueue.main.async {
-                MainActor.assumeIsolated {
-                    let provider = ThumbnailProvider.shared
-                    // A fresh capture made meanwhile wins over the saved one.
-                    for (id, img) in loaded where provider.cache[id] == nil { provider.cache[id] = img }
-                }
-            }
+    /// Earlier versions saved previews on disk; remove them.
+    private func deleteSavedPreviews() {
+        DispatchQueue.global(qos: .utility).async {
+            let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            try? FileManager.default.removeItem(at: caches.appendingPathComponent("Shuttle/previews", isDirectory: true))
         }
     }
 
     // MARK: background "last seen" capturing
 
     func startBackgroundCapture() {
-        preloadFromDisk()
+        deleteSavedPreviews()
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification,
                                                           object: nil, queue: .main) { _ in
             MainActor.assumeIsolated { ThumbnailProvider.shared.captureFrontmostApp(after: 0.4) }
@@ -114,7 +90,7 @@ final class ThumbnailProvider {
     /// windows, so drop previews of windows that are gone once there are too many.
     private func trimCacheIfNeeded() {
         guard cache.count > Self.cacheLimit else { return }
-        Self.ioQueue.async {
+        DispatchQueue.global(qos: .utility).async {
             let alive = Set(WindowManager.allWindowIDs())
             guard !alive.isEmpty else { return }
             DispatchQueue.main.async {
@@ -162,7 +138,7 @@ final class ThumbnailProvider {
         let pixelScale = NSScreen.screens.map(\.backingScaleFactor).max() ?? 2
         // Listing only on-screen windows is much cheaper; off-screen ones are needed only when asked for.
         let onScreenOnly = offscreen.isEmpty
-        // Detached: decoding, the blank check and the JPEG write stay off the main thread.
+        // Detached: capturing and the blank check stay off the main thread.
         Task.detached {
             guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: onScreenOnly)
             else { return }
@@ -189,7 +165,6 @@ final class ThumbnailProvider {
                         continue
                     }
                     if wasOffscreen { log.info("window \(id) offscreen capture OK") }
-                    Self.saveToDisk(img, id: id)
                     await MainActor.run {
                         self.cache[id] = img
                         onImage(id, img)
@@ -199,31 +174,8 @@ final class ThumbnailProvider {
         }
     }
 
-    /// Drop memory + disk previews of windows that no longer exist.
-    func prune(keeping ids: Set<CGWindowID>) {
-        cache = cache.filter { ids.contains($0.key) }
-        Self.ioQueue.async {
-            let alive = Set(WindowManager.allWindowIDs())
-            guard !alive.isEmpty,
-                  let files = try? FileManager.default.contentsOfDirectory(at: Self.diskDir, includingPropertiesForKeys: nil)
-            else { return }
-            for f in files {
-                if let id = CGWindowID(f.deletingPathExtension().lastPathComponent), !alive.contains(id) {
-                    try? FileManager.default.removeItem(at: f)
-                }
-            }
-        }
-    }
-
-    /// Writes on the serial I/O queue so a prune and a save never race on the same file.
-    nonisolated private static func saveToDisk(_ img: CGImage, id: CGWindowID) {
-        let url = diskDir.appendingPathComponent("\(id).jpg")
-        ioQueue.async {
-            guard let dest = CGImageDestinationCreateWithURL(url as CFURL, "public.jpeg" as CFString, 1, nil) else { return }
-            CGImageDestinationAddImage(dest, img, [kCGImageDestinationLossyCompressionQuality: 0.75] as CFDictionary)
-            CGImageDestinationFinalize(dest)
-        }
-    }
+    /// Drops previews of windows that no longer exist.
+    func prune(keeping ids: Set<CGWindowID>) { cache = cache.filter { ids.contains($0.key) } }
 
     /// True when nearly every sampled pixel is transparent or black (what a non-rendered window gives).
     nonisolated private static func isBlank(_ img: CGImage) -> Bool {
